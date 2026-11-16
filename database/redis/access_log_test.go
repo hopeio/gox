@@ -137,3 +137,17 @@ func TestSafeCommandStringKeepsPlainText(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestAccessHookSkipsConnectionHandshake(t *testing.T) {
+	var buf bytes.Buffer
+	h := newJSONHook(&buf)
+	ctx := context.Background()
+	h.trace(ctx, time.Now(), redis.NewCmd(ctx, "hello", "3"), nil)
+	h.trace(ctx, time.Now(), redis.NewCmd(ctx, "client", "setinfo", "LIB-NAME", "go-redis"), nil)
+	h.tracePipeline(ctx, time.Now(), []redis.Cmder{
+		redis.NewCmd(ctx, "client", "setinfo", "LIB-VER", "9.23.0"),
+	}, nil)
+	if buf.Len() != 0 {
+		t.Fatalf("handshake commands must not be logged, got %s", buf.Bytes())
+	}
+}

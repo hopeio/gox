@@ -78,6 +78,9 @@ func (h *AccessHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.P
 }
 
 func (h *AccessHook) trace(ctx context.Context, begin time.Time, cmd redis.Cmder, err error) {
+	if isHandshakeCommand(cmd) {
+		return
+	}
 	ce, elapsed := h.entry(begin, err)
 	if ce == nil {
 		return
@@ -90,6 +93,16 @@ func (h *AccessHook) trace(ctx context.Context, begin time.Time, cmd redis.Cmder
 }
 
 func (h *AccessHook) tracePipeline(ctx context.Context, begin time.Time, cmds []redis.Cmder, err error) {
+	var userCmds []redis.Cmder
+	for _, cmd := range cmds {
+		if !isHandshakeCommand(cmd) {
+			userCmds = append(userCmds, cmd)
+		}
+	}
+	if len(userCmds) == 0 {
+		return
+	}
+	cmds = userCmds
 	ce, elapsed := h.entry(begin, err)
 	if ce == nil {
 		return
@@ -133,6 +146,22 @@ func (h *AccessHook) write(ce *zapcore.CheckedEntry, ctx context.Context, elapse
 func formatCmd(cmd redis.Cmder) string { return SafeCommandString(cmd) }
 
 func formatCmds(cmds []redis.Cmder) string { return SafeCommandStrings(cmds) }
+
+// isHandshakeCommand filters go-redis connection bootstrap traffic. HELLO and
+// CLIENT SETINFO run inside initConn with a pool/internal context, so they can
+// never carry a request span. They are connection setup noise, not access-log
+// records; logging them only produces trace-less INFO lines.
+func isHandshakeCommand(cmd redis.Cmder) bool {
+	if cmd == nil {
+		return true
+	}
+	switch strings.ToLower(cmd.Name()) {
+	case "hello", "client":
+		return true
+	default:
+		return false
+	}
+}
 
 // Caps for rendered commands. A SET carrying a megabyte payload must not become a
 // megabyte log line, and a single huge argument must not hide the rest of the command.
