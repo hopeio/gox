@@ -37,6 +37,53 @@ func IsQuoted[T ~string | ~[]byte](s T) bool {
 
 // CamelToSnake returns the result.
 func CamelToSnake(name string) string {
+	for i := 0; i < len(name); i++ {
+		if name[i] >= utf8.RuneSelf {
+			return camelToSnakeUnicode(name)
+		}
+	}
+	return camelToSnakeASCII(name)
+}
+
+func camelToSnakeASCII(name string) string {
+	var ret strings.Builder
+	ret.Grow(len(name))
+	multipleUpper := false
+	var lastUpper, beforeUpper byte
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isUpper := c >= 'A' && c <= 'Z' || lastUpper != 0 && !(c >= 'a' && c <= 'z')
+		if lastUpper != 0 {
+			firstInRow := !multipleUpper
+			lastInRow := !isUpper
+			if ret.Len() > 0 && (firstInRow || lastInRow) && beforeUpper != '_' {
+				ret.WriteByte('_')
+			}
+			if lastUpper >= 'A' && lastUpper <= 'Z' {
+				lastUpper += 'a' - 'A'
+			}
+			ret.WriteByte(lastUpper)
+		}
+		if isUpper {
+			multipleUpper = lastUpper != 0
+			lastUpper = c
+			continue
+		}
+		ret.WriteByte(c)
+		lastUpper = 0
+		beforeUpper = c
+		multipleUpper = false
+	}
+	if lastUpper != 0 {
+		if lastUpper >= 'A' && lastUpper <= 'Z' {
+			lastUpper += 'a' - 'A'
+		}
+		ret.WriteByte(lastUpper)
+	}
+	return ret.String()
+}
+
+func camelToSnakeUnicode(name string) string {
 	var ret bytes.Buffer
 
 	multipleUpper := false

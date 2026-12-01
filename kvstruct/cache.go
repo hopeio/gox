@@ -17,24 +17,49 @@ var invalidPath = errors.New("schema: invalid path")
 // newCache returns a new cache.
 func newCache(tag string) *cache {
 	c := cache{
-		m:       make(map[reflect.Type]*structInfo),
-		regconv: make(map[reflect.Type]StringConverter),
-		tag:     tag,
+		m:        make(map[reflect.Type]*structInfo),
+		paths:    make(map[pathCacheKey][]pathPart),
+		required: make(map[reflect.Type]*requiredInfo),
+		regconv:  make(map[reflect.Type]StringConverter),
+		tag:      tag,
 	}
 	return &c
 }
 
 // cache caches meta-data about a struct.
 type cache struct {
-	l       sync.RWMutex
-	m       map[reflect.Type]*structInfo
-	regconv map[reflect.Type]StringConverter
-	tag     string
+	l        sync.RWMutex
+	m        map[reflect.Type]*structInfo
+	paths    map[pathCacheKey][]pathPart
+	required map[reflect.Type]*requiredInfo
+	regconv  map[reflect.Type]StringConverter
+	tag      string
+}
+
+type pathCacheKey struct {
+	typ  reflect.Type
+	path string
 }
 
 // registerConverter registers a converter function for a custom type.
 func (c *cache) registerConverter(value interface{}, converterFunc StringConverter) {
+	c.l.Lock()
 	c.regconv[reflect.TypeOf(value)] = converterFunc
+	c.resetMetadataLocked()
+	c.l.Unlock()
+}
+
+func (c *cache) resetMetadataLocked() {
+	c.m = make(map[reflect.Type]*structInfo)
+	c.paths = make(map[pathCacheKey][]pathPart)
+	c.required = make(map[reflect.Type]*requiredInfo)
+}
+
+func (c *cache) aliasTag() string {
+	c.l.RLock()
+	tag := c.tag
+	c.l.RUnlock()
+	return tag
 }
 
 // parsePath parses a path in dotted notation verifying that it is a valid
@@ -44,6 +69,28 @@ func (c *cache) registerConverter(value interface{}, converterFunc StringConvert
 // reflect.Values.FieldByString(). Multiple parts are required for slices of
 // structs.
 func (c *cache) parsePath(p string, t reflect.Type) ([]pathPart, error) {
+	key := pathCacheKey{typ: t, path: p}
+	c.l.RLock()
+	parts, ok := c.paths[key]
+	c.l.RUnlock()
+	if ok {
+		return parts, nil
+	}
+	parts, err := c.parsePathUncached(p, t)
+	if err != nil {
+		return nil, err
+	}
+	c.l.Lock()
+	if existing, ok := c.paths[key]; ok {
+		parts = existing
+	} else {
+		c.paths[key] = parts
+	}
+	c.l.Unlock()
+	return parts, nil
+}
+
+func (c *cache) parsePathUncached(p string, t reflect.Type) ([]pathPart, error) {
 	var struc *structInfo
 	var field *fieldInfo
 	var index64 int64
@@ -119,7 +166,11 @@ func (c *cache) get(t reflect.Type) *structInfo {
 	if info == nil {
 		info = c.create(t, "")
 		c.l.Lock()
-		c.m[t] = info
+		if existing := c.m[t]; existing != nil {
+			info = existing
+		} else {
+			c.m[t] = info
+		}
 		c.l.Unlock()
 	}
 	return info
@@ -152,7 +203,7 @@ func (c *cache) create(t reflect.Type, parentAlias string) *structInfo {
 
 // createField creates a fieldInfo for the given field.
 func (c *cache) createField(field reflect.StructField, parentAlias string) *fieldInfo {
-	alias, options := fieldAlias(field, c.tag)
+	alias, options := fieldAlias(field, c.aliasTag())
 	if alias == "-" {
 		// Ignore this field.
 		return nil
@@ -202,7 +253,10 @@ func (c *cache) createField(field reflect.StructField, parentAlias string) *fiel
 
 // converter returns the converter for a type.
 func (c *cache) converter(t reflect.Type) StringConverter {
-	return c.regconv[t]
+	c.l.RLock()
+	converter := c.regconv[t]
+	c.l.RUnlock()
+	return converter
 }
 
 // ----------------------------------------------------------------------------

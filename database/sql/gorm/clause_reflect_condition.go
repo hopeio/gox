@@ -3,6 +3,7 @@ package gorm
 import (
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/hopeio/gox/database/sql"
 	stringsx "github.com/hopeio/gox/strings"
@@ -14,6 +15,42 @@ var paginationEmbeddedType = reflect.TypeFor[PaginationEmbedded]()
 var paginationEmbeddedPtrType = reflect.TypeFor[*PaginationEmbedded]()
 var paginationType = reflect.TypeFor[Pagination]()
 var paginationPtrType = reflect.TypeFor[*Pagination]()
+
+type conditionFieldKey struct {
+	typ   reflect.Type
+	index int
+}
+
+type conditionFieldInfo struct {
+	field        reflect.StructField
+	tag          string
+	hasTag       bool
+	column       string
+	conditionTag *sql.ConditionTag
+	err          error
+}
+
+var conditionFieldCache sync.Map
+
+func getConditionFieldInfo(t reflect.Type, index int) *conditionFieldInfo {
+	key := conditionFieldKey{typ: t, index: index}
+	if cached, ok := conditionFieldCache.Load(key); ok {
+		return cached.(*conditionFieldInfo)
+	}
+	field := t.Field(index)
+	tag, hasTag := field.Tag.Lookup(sql.CondiTagName)
+	info := &conditionFieldInfo{
+		field:  field,
+		tag:    tag,
+		hasTag: hasTag,
+		column: stringsx.CamelToSnake(field.Name),
+	}
+	if hasTag && (tag == "omitempty" || strings.Contains(tag, ";") || strings.Contains(tag, ":")) {
+		info.conditionTag, info.err = structtag.ParseSettingTagToStruct[sql.ConditionTag](tag, ";", ":")
+	}
+	actual, _ := conditionFieldCache.LoadOrStore(key, info)
+	return actual.(*conditionFieldInfo)
+}
 
 // AndConditionBy returns the result.
 func AndConditionBy(param any) clause.Expression {
@@ -122,13 +159,14 @@ func conditionsBy(param reflect.Value) []clause.Expression {
 	for i := range vi.NumField() {
 		field := vi.Field(i)
 		fieldKind := field.Kind()
-		structField := ti.Field(i)
+		meta := getConditionFieldInfo(ti, i)
+		structField := meta.field
 		// 未导出字段 Interface() 会 panic
 		if !structField.IsExported() {
 			continue
 		}
 		empty := field.IsZero()
-		tag, ok := structField.Tag.Lookup(sql.CondiTagName)
+		tag, ok := meta.tag, meta.hasTag
 		if tag == "-" || fieldKind == reflect.Interface {
 			continue
 		}
@@ -162,7 +200,7 @@ func conditionsBy(param reflect.Value) []clause.Expression {
 					}
 					continue
 				}
-				conditions = append(conditions, clause.Eq{Column: stringsx.CamelToSnake(structField.Name), Value: vi.Field(i).Interface()})
+				conditions = append(conditions, clause.Eq{Column: meta.column, Value: vi.Field(i).Interface()})
 				continue
 			}
 			if !strings.Contains(tag, ";") && !strings.Contains(tag, ":") {
@@ -180,7 +218,7 @@ func conditionsBy(param reflect.Value) []clause.Expression {
 						continue
 					}
 				case "validempty":
-					conditions = append(conditions, clause.Eq{Column: stringsx.CamelToSnake(structField.Name), Value: vi.Field(i).Interface()})
+					conditions = append(conditions, clause.Eq{Column: meta.column, Value: vi.Field(i).Interface()})
 					continue
 				default:
 					if empty {
@@ -190,14 +228,14 @@ func conditionsBy(param reflect.Value) []clause.Expression {
 					if op == sql.OperationPlace {
 						conditions = append(conditions, clause.Expr{SQL: tag, Vars: []any{vi.Field(i).Interface()}})
 					} else {
-						conditions = append(conditions, NewCondition(stringsx.CamelToSnake(structField.Name), op, vi.Field(i).Interface()))
+						conditions = append(conditions, NewCondition(meta.column, op, vi.Field(i).Interface()))
 					}
 
 					continue
 				}
 
 			}
-			conditionTag, err := structtag.ParseSettingTagToStruct[sql.ConditionTag](tag, ";", ":")
+			conditionTag, err := meta.conditionTag, meta.err
 			if err != nil {
 				panic(err)
 			}
@@ -206,7 +244,7 @@ func conditionsBy(param reflect.Value) []clause.Expression {
 			}
 			column := conditionTag.Column
 			if column == "" {
-				column = stringsx.CamelToSnake(structField.Name)
+				column = meta.column
 			}
 			if conditionTag.Operate == "" {
 				conditions = append(conditions, clause.Eq{Column: column, Value: vi.Field(i).Interface()})
@@ -216,7 +254,7 @@ func conditionsBy(param reflect.Value) []clause.Expression {
 			if op == sql.OperationPlace {
 				conditions = append(conditions, clause.Expr{SQL: conditionTag.Operate, Vars: []any{vi.Field(i).Interface()}})
 			} else {
-				conditions = append(conditions, NewCondition(stringsx.CamelToSnake(structField.Name), op, vi.Field(i).Interface()))
+				conditions = append(conditions, NewCondition(meta.column, op, vi.Field(i).Interface()))
 			}
 		}
 	}

@@ -19,9 +19,13 @@ func TestBaseTableName(t *testing.T) {
 		{"`users` AS u", "users"},
 		{`"users" AS u`, "users"},
 		{"public.users AS u", "users"},
+		{`"user name" AS u`, "user name"},
 		{"public.`users` AS u", "users"},
 		{"u", "u"},
 		{"", ""},
+		{"users\tu", "users"},
+		{"users\nu", "users"},
+		{"users\u00a0u", "users"},
 	}
 	for _, c := range cases {
 		if got := baseTableName(c.in); got != c.want {
@@ -74,4 +78,11 @@ func TestCollectionName(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 	})
+}
+
+func BenchmarkBaseTableName(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = baseTableName("public.users AS u")
+	}
 }

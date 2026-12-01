@@ -41,6 +41,14 @@ var stringConverterArrays = [...]StringConverterE{
 	reflect.Float64: stringConvertFloat64,
 }
 
+var stringConverterValueArrays = func() [reflect.Float64 + 1]StringConverter {
+	var values [reflect.Float64 + 1]StringConverter
+	for kind, converter := range stringConverterArrays {
+		values[kind] = converter.IgnoreError()
+	}
+	return values
+}()
+
 var stringConverterSliceArrays = [...]StringConverterE{
 	reflect.Invalid: nil,
 	reflect.Bool:    stringConvertBoolSlice,
@@ -59,10 +67,37 @@ var stringConverterSliceArrays = [...]StringConverterE{
 	reflect.Float64: stringConvertFloat64Slice,
 }
 
+var stringConverterSliceValueArrays = func() [reflect.Float64 + 1]StringConverter {
+	var values [reflect.Float64 + 1]StringConverter
+	for kind, converter := range stringConverterSliceArrays {
+		values[kind] = converter.IgnoreError()
+	}
+	return values
+}()
+
 // GetStringConverter returns the value.
 func GetStringConverter(typ reflect.Type) StringConverter {
-	return GetStringConverterE(typ).IgnoreError()
+	kind := typ.Kind()
+	if kind == reflect.Slice || kind == reflect.Array {
+		elemKind := typ.Elem().Kind()
+		if elemKind == reflect.String {
+			return stringConvertStringValue
+		}
+		if elemKind > reflect.Uint64 {
+			return nil
+		}
+		return stringConverterSliceValueArrays[elemKind]
+	}
+	if kind == reflect.String {
+		return stringConvertStringValue
+	}
+	if kind > reflect.Uint64 {
+		return nil
+	}
+	return stringConverterValueArrays[kind]
 }
+
+func stringConvertStringValue(value string) any { return value }
 
 // GetStringConverterE returns the value.
 func GetStringConverterE(typ reflect.Type) StringConverterE {
@@ -91,7 +126,13 @@ func GetStringSliceConverterByKind(kind reflect.Kind) func(value string) (any, e
 
 // GetStringConverterByKind returns the value.
 func GetStringConverterByKind(kind reflect.Kind) StringConverter {
-	return GetStringConverterEByKind(kind).IgnoreError()
+	if kind == reflect.String {
+		return stringConvertStringValue
+	}
+	if kind > reflect.Uint64 {
+		return nil
+	}
+	return stringConverterValueArrays[kind]
 }
 
 // GetStringConverterEByKind returns the value.

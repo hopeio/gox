@@ -12,6 +12,7 @@ import (
 	"go.uber.org/multierr"
 
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -30,7 +31,13 @@ type Decoder struct {
 // SetAliasTag changes the Key used to locate custom field aliases.
 // The default Key is "schema".
 func (d *Decoder) SetAliasTag(tag string) {
+	if d.cache.aliasTag() == tag {
+		return
+	}
+	d.cache.l.Lock()
 	d.cache.tag = tag
+	d.cache.resetMetadataLocked()
+	d.cache.l.Unlock()
 }
 
 // ZeroEmpty controls the behaviour when the Decoder encounters empty values
@@ -91,14 +98,32 @@ func (d *Decoder) Decode(dst interface{}, src map[string][]string) error {
 	return errs
 }
 
-// checkRequired checks whether required fields are empty
+type requiredInfo struct {
+	fields map[string][]fieldWithPrefix
+	err    error
+}
+
+// checkRequired checks whether required fields are empty.
 //
-// check type t recursively if t has struct fields.
-//
-// src is the source map for decoding, we use it here to see if those required fields are included in src
+// It walks the struct type recursively and uses src only to determine whether
+// each required field was supplied.
 func (d *Decoder) checkRequired(t reflect.Type, src map[string][]string) error {
-	m, errs := d.findRequiredFields(t, "", "")
-	for key, fields := range m {
+	d.cache.l.RLock()
+	info := d.cache.required[t]
+	d.cache.l.RUnlock()
+	if info == nil {
+		fields, err := d.findRequiredFields(t, "", "")
+		info = &requiredInfo{fields: fields, err: err}
+		d.cache.l.Lock()
+		if existing := d.cache.required[t]; existing != nil {
+			info = existing
+		} else {
+			d.cache.required[t] = info
+		}
+		d.cache.l.Unlock()
+	}
+	errs := info.err
+	for key, fields := range info.fields {
 		if isEmptyFields(fields, src) {
 			errs = multierr.Append(errs, EmptyFieldError{Key: key})
 		}
@@ -235,7 +260,10 @@ func (d *Decoder) decode(v reflect.Value, path string, parts []pathPart, values 
 
 	// Get the converter early in case there is one for a slice type.
 	conv := d.cache.converter(t)
-	m := isTextUnmarshaler(v)
+	m := parts[0].field.unmarshalerInfo
+	if m.IsValid || m.IsSliceElement || m.IsSliceElementPtr {
+		m = isTextUnmarshaler(v)
+	}
 	if conv == nil && t.Kind() == reflect.Slice && m.IsSliceElement {
 		var items []reflect.Value
 		elemT := t.Elem()
@@ -372,14 +400,12 @@ func (d *Decoder) decode(v reflect.Value, path string, parts []pathPart, values 
 			if d.zeroEmpty {
 				v.Set(reflect.Zero(t))
 			}
-		} else if conv := GetStringConverter(t); conv != nil {
-			if value := reflect.ValueOf(conv(val)); value.IsValid() {
-				v.Set(value.Convert(t))
-			} else {
-				return ConversionError{
-					Key:   path,
-					Type:  t,
-					Index: -1,
+		} else if converter := GetStringConverter(t); converter != nil {
+			if !setScalarFromString(v, val) {
+				if value := reflect.ValueOf(converter(val)); value.IsValid() {
+					v.Set(value.Convert(t))
+				} else {
+					return ConversionError{Key: path, Type: t, Index: -1}
 				}
 			}
 		} else {
@@ -387,6 +413,40 @@ func (d *Decoder) decode(v reflect.Value, path string, parts []pathPart, values 
 		}
 	}
 	return nil
+}
+
+// setScalarFromString handles the built-in scalar kinds without boxing values
+// through any. It preserves the decoder's historical behavior of storing the
+// zero value when strconv rejects the input.
+func setScalarFromString(v reflect.Value, val string) bool {
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(val)
+	case reflect.Bool:
+		value, _ := strconv.ParseBool(val)
+		v.SetBool(value)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32:
+		value, _ := strconv.ParseInt(val, 0, v.Type().Bits())
+		v.SetInt(value)
+	case reflect.Int64:
+		value, _ := strconv.ParseInt(val, 10, 64)
+		v.SetInt(value)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32:
+		value, _ := strconv.ParseUint(val, 0, v.Type().Bits())
+		v.SetUint(value)
+	case reflect.Uint64:
+		value, _ := strconv.ParseUint(val, 10, 64)
+		v.SetUint(value)
+	case reflect.Float32:
+		value, _ := strconv.ParseFloat(val, 32)
+		v.SetFloat(value)
+	case reflect.Float64:
+		value, _ := strconv.ParseFloat(val, 64)
+		v.SetFloat(value)
+	default:
+		return false
+	}
+	return true
 }
 
 // isTextUnmarshaler reports whether the condition holds.

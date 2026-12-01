@@ -9,6 +9,7 @@ package strings
 import (
 	"github.com/stretchr/testify/assert"
 	"log"
+	"math/rand"
 	"testing"
 )
 
@@ -22,7 +23,15 @@ var camelToSnakeTests = []test{
 	{"snakeCase", "snake_case"},
 	{"PascalCase", "pascal_case"},
 	{"kebab-case", "kebab-case"}, // No change for other cases
-
+	{"HTTPStatus", "http_status"},
+	{"AgentID", "agent_id"},
+	{"UserID", "user_id"},
+	{"already_snake", "already_snake"},
+	{"A", "a"},
+	{"AB", "ab"},
+	{"ABC", "abc"},
+	{"用户ID", "用户_id"},
+	{"Éclair", "éclair"},
 }
 
 func TestCamelToSnake(t *testing.T) {
@@ -138,4 +147,39 @@ func TestTrimSymbol(t *testing.T) {
 	assert.Equal(t, "汉字567_.mp4\\\"", RetainHanAndASCIIGt32("૮𖥦აʚɞ汉字567_.mp4\n\t\\\a\b\f\r\v\""))
 	assert.Equal(t, "", RetainHanAndASCIIGt32("ᴿᵃʳᵉⁱⁿᵗʰᵉʷᵒʳˡᵈʸᵒᵘʳᵉʷᵒʳᵗʰⁱᵗ"))
 	assert.Equal(t, "#@!~$%&^*(){}[]", RetainHanAndASCIIGt32("#@!！~·￥$%&^*()【】{}[]"))
+}
+
+func BenchmarkCamelToSnake(b *testing.B) {
+	names := []string{"UserId", "HTTPStatus", "TaskId", "AgentID", "PageSize", "WithDeleted"}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		for _, name := range names {
+			_ = CamelToSnake(name)
+		}
+	}
+}
+
+func TestCamelToSnakeASCIIMatchesUnicode(t *testing.T) {
+	seeds := []string{
+		"", "A", "AB", "ABC", "HTTPServer", "UserID", "already_snake",
+		"kebab-case", "123ABC456def", "_Leading", "Trailing_", "A_B_C",
+	}
+	for _, seed := range seeds {
+		if got, want := camelToSnakeASCII(seed), camelToSnakeUnicode(seed); got != want {
+			t.Fatalf("ASCII/Unicode mismatch for %q: %q != %q", seed, got, want)
+		}
+	}
+
+	rng := rand.New(rand.NewSource(1))
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- "
+	for i := 0; i < 2000; i++ {
+		buf := make([]byte, rng.Intn(24))
+		for j := range buf {
+			buf[j] = alphabet[rng.Intn(len(alphabet))]
+		}
+		seed := string(buf)
+		if got, want := camelToSnakeASCII(seed), camelToSnakeUnicode(seed); got != want {
+			t.Fatalf("ASCII/Unicode mismatch for %q: %q != %q", seed, got, want)
+		}
+	}
 }
