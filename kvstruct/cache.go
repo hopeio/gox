@@ -96,7 +96,7 @@ func (c *cache) parsePathUncached(p string, t reflect.Type) ([]pathPart, error) 
 	var index64 int64
 	var err error
 	parts := make([]pathPart, 0)
-	path := make([]string, 0)
+	indexPath := make([]int, 0)
 	keys := strings.Split(p, ".")
 	for i := 0; i < len(keys); i++ {
 		if t.Kind() != reflect.Struct {
@@ -108,8 +108,8 @@ func (c *cache) parsePathUncached(p string, t reflect.Type) ([]pathPart, error) 
 		if field = struc.get(keys[i]); field == nil {
 			return nil, invalidPath
 		}
-		// Valid field. Append index.
-		path = append(path, field.name)
+		// Valid field. Append its precomputed index path.
+		indexPath = append(indexPath, field.index...)
 		if field.isSliceOfStructs && (!field.unmarshalerInfo.IsValid || (field.unmarshalerInfo.IsValid && field.unmarshalerInfo.IsSliceElement)) {
 			// Parse a special case: slices of structs.
 			// i+1 must be the slice index.
@@ -125,11 +125,11 @@ func (c *cache) parsePathUncached(p string, t reflect.Type) ([]pathPart, error) 
 				return nil, invalidPath
 			}
 			parts = append(parts, pathPart{
-				path:  path,
-				field: field,
-				index: int(index64),
+				indexPath: indexPath,
+				field:     field,
+				index:     int(index64),
 			})
-			path = make([]string, 0)
+			indexPath = make([]int, 0)
 
 			// Get the next struct type, dropping ptrs.
 			if field.typ.Kind() == reflect.Ptr {
@@ -151,9 +151,9 @@ func (c *cache) parsePathUncached(p string, t reflect.Type) ([]pathPart, error) 
 	}
 	// Add the remaining.
 	parts = append(parts, pathPart{
-		path:  path,
-		field: field,
-		index: -1,
+		indexPath: indexPath,
+		field:     field,
+		index:     -1,
 	})
 	return parts, nil
 }
@@ -164,7 +164,7 @@ func (c *cache) get(t reflect.Type) *structInfo {
 	info := c.m[t]
 	c.l.RUnlock()
 	if info == nil {
-		info = c.create(t, "")
+		info = c.create(t, "", nil)
 		c.l.Lock()
 		if existing := c.m[t]; existing != nil {
 			info = existing
@@ -177,14 +177,17 @@ func (c *cache) get(t reflect.Type) *structInfo {
 }
 
 // create creates a structInfo with meta-data about a struct.
-func (c *cache) create(t reflect.Type, parentAlias string) *structInfo {
+func (c *cache) create(t reflect.Type, parentAlias string, parentIndex []int) *structInfo {
 	info := &structInfo{}
 	var anonymousInfos []*structInfo
 	for i := 0; i < t.NumField(); i++ {
-		if f := c.createField(t.Field(i), parentAlias); f != nil {
+		index := make([]int, len(parentIndex)+1)
+		copy(index, parentIndex)
+		index[len(parentIndex)] = i
+		if f := c.createField(t.Field(i), parentAlias, index); f != nil {
 			info.fields = append(info.fields, f)
 			if ft := indirectType(f.typ); ft.Kind() == reflect.Struct && f.isAnonymous {
-				anonymousInfos = append(anonymousInfos, c.create(ft, f.canonicalAlias))
+				anonymousInfos = append(anonymousInfos, c.create(ft, f.canonicalAlias, index))
 			}
 		}
 	}
@@ -202,7 +205,7 @@ func (c *cache) create(t reflect.Type, parentAlias string) *structInfo {
 }
 
 // createField creates a fieldInfo for the given field.
-func (c *cache) createField(field reflect.StructField, parentAlias string) *fieldInfo {
+func (c *cache) createField(field reflect.StructField, parentAlias string, index []int) *fieldInfo {
 	alias, options := fieldAlias(field, c.aliasTag())
 	if alias == "-" {
 		// Ignore this field.
@@ -242,12 +245,13 @@ func (c *cache) createField(field reflect.StructField, parentAlias string) *fiel
 	return &fieldInfo{
 		typ:              field.Type,
 		name:             field.Name,
+		index:            index,
 		alias:            alias,
 		canonicalAlias:   canonicalAlias,
 		unmarshalerInfo:  m,
 		isSliceOfStructs: isSlice && isStruct,
 		isAnonymous:      field.Anonymous,
-		isRequired:       options.Required,
+		isRequired:       options != nil && options.Required,
 	}
 }
 
@@ -288,7 +292,9 @@ func containsAlias(infos []*structInfo, alias string) bool {
 type fieldInfo struct {
 	typ reflect.Type
 	// name is the field name in the struct.
-	name  string
+	name string
+	// index is the absolute reflect field index path from the cached root type.
+	index []int
 	alias string
 	// canonicalAlias is almost the same as the alias, but is prefixed with
 	// an embedded struct field alias in dotted notation if this field is
@@ -315,9 +321,9 @@ func (f *fieldInfo) paths(prefix string) []string {
 }
 
 type pathPart struct {
-	field *fieldInfo
-	path  []string // path to the field: walks structs using field names.
-	index int      // struct index in slices of structs.
+	field     *fieldInfo
+	indexPath []int // reflect field index path to the current value.
+	index     int   // struct index in slices of structs.
 }
 
 // ----------------------------------------------------------------------------

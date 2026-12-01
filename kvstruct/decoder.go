@@ -208,26 +208,16 @@ func isEmpty(t reflect.Type, value []string) bool {
 
 // decode fills a struct field using a parsed path.
 func (d *Decoder) decode(v reflect.Value, path string, parts []pathPart, values []string) error {
-	// Get the field walking the struct fields by index.
-	for _, name := range parts[0].path {
-		if v.Type().Kind() == reflect.Ptr {
+	// Walk the cached field index path. This avoids FieldByName and the
+	// per-level scan for anonymous pointer fields on every request.
+	for _, index := range parts[0].indexPath {
+		if v.Kind() == reflect.Ptr {
 			if v.IsNil() {
 				v.Set(reflect.New(v.Type().Elem()))
 			}
 			v = v.Elem()
 		}
-
-		// alloc embedded structs
-		if v.Type().Kind() == reflect.Struct {
-			for i := 0; i < v.NumField(); i++ {
-				field := v.Field(i)
-				if field.Type().Kind() == reflect.Ptr && field.IsNil() && v.Type().Field(i).Anonymous == true {
-					field.Set(reflect.New(field.Type().Elem()))
-				}
-			}
-		}
-
-		v = v.FieldByName(name)
+		v = v.Field(index)
 	}
 	// Don't even bother for unexported fields.
 	if !v.CanSet() {
