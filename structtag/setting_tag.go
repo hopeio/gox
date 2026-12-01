@@ -34,28 +34,39 @@ func ParseSettingTagToMap(tag, sep, assignSep string) map[string]string {
 		assignSep = ":"
 	}
 
-	settings := map[string]string{}
-	names := strings.Split(tag, sep)
-
-	for i := 0; i < len(names); i++ {
-		j := i
-		// 以 \ 结尾表示分隔符被转义，与下一段拼接；i+1 越界时按字面保留
-		for len(names[j]) > 0 && names[j][len(names[j])-1] == '\\' && i+1 < len(names) {
-			i++
-			names[j] = names[j][:len(names[j])-1] + sep + names[i]
-			names[i] = ""
+	var settings map[string]string
+	for tag != "" {
+		part := tag
+		if i := strings.Index(tag, sep); i >= 0 {
+			part, tag = tag[:i], tag[i+len(sep):]
+		} else {
+			tag = ""
+		}
+		for part != "" && part[len(part)-1] == '\\' && tag != "" {
+			next := tag
+			if i := strings.Index(tag, sep); i >= 0 {
+				tag = tag[i+len(sep):]
+				next = next[:i]
+			} else {
+				tag = ""
+			}
+			part = part[:len(part)-1] + sep + next
 		}
 
-		values := strings.Split(names[j], assignSep)
-		k := strings.TrimSpace(strings.ToUpper(values[0]))
-
-		if len(values) >= 2 {
-			val := strings.Join(values[1:], assignSep)
+		key, val, hasValue := strings.Cut(part, assignSep)
+		key = strings.TrimSpace(strings.ToUpper(key))
+		if key == "" {
+			continue
+		}
+		if !hasValue {
+			val = "true"
+		} else if strings.Contains(val, `\"`) {
 			val = strings.ReplaceAll(val, `\"`, `"`)
-			settings[k] = val
-		} else if k != "" {
-			settings[k] = "true"
 		}
+		if settings == nil {
+			settings = make(map[string]string, strings.Count(tag, sep)+2)
+		}
+		settings[key] = val
 	}
 
 	return settings
