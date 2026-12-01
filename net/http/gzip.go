@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	stringsx "github.com/hopeio/gox/strings"
 )
 
 var (
@@ -50,7 +52,7 @@ type gzipWriter struct {
 // WriteString performs the operation.
 func (g *gzipWriter) WriteString(s string) (int, error) {
 	g.Header().Del("Content-Length")
-	return g.writer.Write([]byte(s))
+	return g.writer.Write(stringsx.ToBytes(s))
 }
 
 // Write performs the operation.

@@ -144,41 +144,36 @@ func ParseDisposition(disposition string) (mediatype string, params map[string]s
 
 // ParseContentRange parses the input.
 func ParseContentRange(rangeHeader string) (start int64, end int64, total int64, err error) {
-	// Extract the Range value, format "bytes unit-unit/*"
-	parts := strings.Split(rangeHeader, " ")
-	if len(parts) != 2 || parts[0] != "bytes" {
+	if !strings.HasPrefix(rangeHeader, "bytes ") {
 		err = fmt.Errorf("invalid Content-Range format")
 		return
 	}
-	rangeSpec := parts[1]
-	info := strings.Split(rangeSpec, "/")
-	bounds := strings.Split(info[0], "-")
-	start, err = strconv.ParseInt(bounds[0], 10, 64)
-	if err != nil {
-		err = fmt.Errorf("invalid range start %w", err)
-		return
-	}
-
-	if len(bounds) > 1 {
-		end, err = strconv.ParseInt(bounds[1], 10, 64)
+	rangeSpec := rangeHeader[len("bytes "):]
+	spec, totalStr, hasTotal := strings.Cut(rangeSpec, "/")
+	startStr, endStr, hasEnd := strings.Cut(spec, "-")
+	if !hasEnd {
+		end = -1
+	} else {
+		end, err = strconv.ParseInt(endStr, 10, 64)
 		if err != nil {
 			err = fmt.Errorf("invalid range end %w", err)
 			return
 		}
-	} else {
-		// If only a start is given, the end defaults to EOF
-		end = -1
 	}
-
-	if len(info) == 2 && info[1] != "*" {
-		total, err = strconv.ParseInt(info[1], 10, 64)
+	start, err = strconv.ParseInt(startStr, 10, 64)
+	if err != nil {
+		err = fmt.Errorf("invalid range start %w", err)
+		return
+	}
+	if hasTotal && totalStr != "*" {
+		total, err = strconv.ParseInt(totalStr, 10, 64)
 		if err != nil {
 			err = fmt.Errorf("invalid range total %w", err)
 			return
 		}
-	} else {
-		total = -1
+		return
 	}
+	total = -1
 	return
 }
 
@@ -191,28 +186,25 @@ func FormatContentRange(start, end, total int64) string {
 		totalStr = strconv.FormatInt(total, 10)
 	}
 	if end < 0 {
-		return fmt.Sprintf("bytes %d-/%s", start, totalStr)
+		return "bytes " + strconv.FormatInt(start, 10) + "-/" + totalStr
 	}
-	return fmt.Sprintf("bytes %d-%d/%s", start, end, totalStr)
+	return "bytes " + strconv.FormatInt(start, 10) + "-" + strconv.FormatInt(end, 10) + "/" + totalStr
 }
 
 // ParseRange parses the input.
 func ParseRange(header string) (int64, int64, error) {
-	if len(header) < len("bytes=") {
+	if !strings.HasPrefix(header, "bytes=") {
 		return 0, 0, fmt.Errorf("invalid Content-Range format")
 	}
-	header = header[len("bytes="):]
-	parts := strings.Split(header, "-")
-	if len(parts) != 2 {
+	startStr, endStr, ok := strings.Cut(header[len("bytes="):], "-")
+	if !ok {
 		return 0, 0, fmt.Errorf("invalid range header format")
 	}
-
-	start, err := strconv.ParseInt(parts[0], 10, 64)
+	start, err := strconv.ParseInt(startStr, 10, 64)
 	if err != nil {
 		return 0, 0, err
 	}
-
-	end, err := strconv.ParseInt(parts[1], 10, 64)
+	end, err := strconv.ParseInt(endStr, 10, 64)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -222,9 +214,9 @@ func ParseRange(header string) (int64, int64, error) {
 // FormatRange formats or converts the value.
 func FormatRange(start, end int64) string {
 	if end <= 0 {
-		return fmt.Sprintf("bytes=%d-", start)
+		return "bytes=" + strconv.FormatInt(start, 10) + "-"
 	}
-	return fmt.Sprintf("bytes=%d-%d", start, end)
+	return "bytes=" + strconv.FormatInt(start, 10) + "-" + strconv.FormatInt(end, 10)
 }
 
 // ParseContentDisposition parses the input.
