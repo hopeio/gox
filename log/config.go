@@ -217,7 +217,7 @@ func (lc *Config) initLogger(cores ...zapcore.Core) *zap.Logger {
 			case EncodingJson:
 				lc.Encoder = zapcore.NewJSONEncoder(lc.EncoderConfig)
 			case EncodingConsole:
-				lc.Encoder = zapcore.NewConsoleEncoder(lc.EncoderConfig)
+				lc.Encoder = NewConsoleEncoder(lc.EncoderConfig)
 			default:
 				log.Fatal("invalid encoder")
 			}
