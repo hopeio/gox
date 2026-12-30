@@ -80,15 +80,23 @@ func (l *Logger) Trace(ctx context.Context, begin time.Time, fc func() (string, 
 	elapsed := time.Since(begin)
 	elapsedms := zap.Float64("elapsedms", float64(elapsed.Nanoseconds())/1e6)
 	level := logger.Info
-	var msg string
+	msg := "SQL"
+	var canceled, deadline bool
+	if err != nil {
+		canceled = errors.Is(err, context.Canceled)
+		deadline = errors.Is(err, context.DeadlineExceeded)
+	}
 	switch {
-	case err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+	case canceled || deadline:
 		// Client disconnect / deadline: not a DB fault; keep at Info to avoid ERROR spam.
-		level = logger.Info
-		msg = err.Error()
+		if canceled {
+			msg = "SQL canceled"
+		} else {
+			msg = "SQL deadline exceeded"
+		}
 	case err != nil:
 		level = logger.Error
-		msg = err.Error()
+		msg = "SQL execution failed"
 	case elapsed > l.SlowThreshold && l.SlowThreshold != 0:
 		level = logger.Warn
 		msg = fmt.Sprintf("SLOW SQL >= %v", l.SlowThreshold)
@@ -104,7 +112,12 @@ func (l *Logger) Trace(ctx context.Context, begin time.Time, fc func() (string, 
 	sqlField := zap.String("sql", sql)
 	rowsField := zap.Int64("rows", rows)
 	caller := zap.String("caller", utils.FileWithLineNum())
-	fields := []zap.Field{elapsedms, sqlField, rowsField, caller, logx.Context(ctx)}
+	fields := make([]zap.Field, 0, 6)
+	fields = append(fields, elapsedms)
+	if err != nil {
+		fields = append(fields, zap.Error(err))
+	}
+	fields = append(fields, sqlField, rowsField, caller, logx.Context(ctx))
 	entry := l.Check(zapLevel, msg)
 	entry.Write(fields...)
 }
