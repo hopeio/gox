@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // newJSONHook builds a hook whose lines land in buf, so a test can read the
@@ -64,6 +66,9 @@ func TestAccessHook_TraceFieldsComeFromContext(t *testing.T) {
 	if line["span_id"] != wantSpan {
 		t.Fatalf("span_id=%v want %s", line["span_id"], wantSpan)
 	}
+	if line["msg"] != "Redis" {
+		t.Fatalf("msg=%v want Redis", line["msg"])
+	}
 
 	// No span on the ctx: the keys stay absent instead of rendering zeros.
 	buf.Reset()
@@ -79,6 +84,117 @@ func TestAccessHook_TraceFieldsComeFromContext(t *testing.T) {
 	if line["cmd"] != "get rfv:demo" {
 		t.Fatalf("cmd=%v want 'get rfv:demo'", line["cmd"])
 	}
+}
+
+func TestAccessHookMessagesAndErrors(t *testing.T) {
+	dbErr := errors.New("redis down")
+	tests := []struct {
+		name          string
+		err           error
+		begin         time.Time
+		slowThreshold time.Duration
+		wantLevel     zapcore.Level
+		wantMsg       string
+		wantRows      int64
+		wantErr       bool
+	}{
+		{
+			name:      "info",
+			begin:     time.Now(),
+			wantLevel: zapcore.InfoLevel,
+			wantMsg:   "Redis",
+			wantRows:  1,
+		},
+		{
+			name:      "nil reply",
+			err:       redis.Nil,
+			begin:     time.Now(),
+			wantLevel: zapcore.InfoLevel,
+			wantMsg:   "Redis",
+			wantRows:  0,
+		},
+		{
+			name:      "canceled",
+			err:       context.Canceled,
+			begin:     time.Now(),
+			wantLevel: zapcore.InfoLevel,
+			wantMsg:   "Redis canceled",
+			wantRows:  1,
+			wantErr:   true,
+		},
+		{
+			name:      "deadline",
+			err:       context.DeadlineExceeded,
+			begin:     time.Now(),
+			wantLevel: zapcore.InfoLevel,
+			wantMsg:   "Redis deadline exceeded",
+			wantRows:  1,
+			wantErr:   true,
+		},
+		{
+			name:      "error",
+			err:       dbErr,
+			begin:     time.Now(),
+			wantLevel: zapcore.ErrorLevel,
+			wantMsg:   "Redis execution failed",
+			wantRows:  1,
+			wantErr:   true,
+		},
+		{
+			name:          "slow",
+			begin:         time.Now().Add(-2 * time.Second),
+			slowThreshold: time.Second,
+			wantLevel:     zapcore.WarnLevel,
+			wantMsg:       "SLOW CMD >= 1s",
+			wantRows:      1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			core, logs := observer.New(zapcore.DebugLevel)
+			h := NewAccessHook(zap.New(core))
+			h.SlowThreshold = tt.slowThreshold
+			ctx := context.Background()
+			h.trace(ctx, tt.begin, redis.NewCmd(ctx, "get", "key"), tt.err)
+
+			entries := logs.All()
+			if len(entries) != 1 {
+				t.Fatalf("logged %d entries, want 1", len(entries))
+			}
+			entry := entries[0]
+			if entry.Level != tt.wantLevel {
+				t.Fatalf("level = %v, want %v", entry.Level, tt.wantLevel)
+			}
+			if entry.Message != tt.wantMsg {
+				t.Fatalf("message = %q, want %q", entry.Message, tt.wantMsg)
+			}
+			cmdField, ok := fieldByKey(entry.Context, "cmd")
+			if !ok || cmdField.Type != zapcore.StringType || cmdField.String != "get key" {
+				t.Fatalf("cmd field = %#v, want get key", cmdField)
+			}
+			rowsField, ok := fieldByKey(entry.Context, "rows")
+			if !ok || rowsField.Type != zapcore.Int64Type || rowsField.Integer != tt.wantRows {
+				t.Fatalf("rows field = %#v, want %d", rowsField, tt.wantRows)
+			}
+			errField, hasErr := fieldByKey(entry.Context, "error")
+			if hasErr != tt.wantErr {
+				t.Fatalf("error field present = %v, want %v", hasErr, tt.wantErr)
+			}
+			if tt.wantErr && (errField.Type != zapcore.ErrorType || errField.Interface != tt.err) {
+				t.Fatalf("error field = %#v, want %v", errField, tt.err)
+			}
+		})
+	}
+}
+
+func fieldByKey(fields []zapcore.Field, key string) (zapcore.Field, bool) {
+	for _, field := range fields {
+		if field.Key == key {
+			return field, true
+		}
+	}
+	return zapcore.Field{}, false
 }
 
 func TestSafeCommandStringBinaryArg(t *testing.T) {

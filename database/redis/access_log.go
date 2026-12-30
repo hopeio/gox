@@ -81,15 +81,16 @@ func (h *AccessHook) trace(ctx context.Context, begin time.Time, cmd redis.Cmder
 	if isHandshakeCommand(cmd) {
 		return
 	}
-	ce, elapsed := h.entry(begin, err)
+	isNil := errors.Is(err, redis.Nil)
+	ce, elapsed, logErr := h.entry(begin, err, isNil)
 	if ce == nil {
 		return
 	}
 	rows := int64(1)
-	if errors.Is(err, redis.Nil) {
+	if isNil {
 		rows = 0
 	}
-	h.write(ce, ctx, elapsed, formatCmd(cmd), rows)
+	h.write(ce, ctx, elapsed, formatCmd(cmd), rows, logErr)
 }
 
 func (h *AccessHook) tracePipeline(ctx context.Context, begin time.Time, cmds []redis.Cmder, err error) {
@@ -103,44 +104,62 @@ func (h *AccessHook) tracePipeline(ctx context.Context, begin time.Time, cmds []
 		return
 	}
 	cmds = userCmds
-	ce, elapsed := h.entry(begin, err)
+	isNil := errors.Is(err, redis.Nil)
+	ce, elapsed, logErr := h.entry(begin, err, isNil)
 	if ce == nil {
 		return
 	}
-	h.write(ce, ctx, elapsed, formatCmds(cmds), int64(len(cmds)))
+	h.write(ce, ctx, elapsed, formatCmds(cmds), int64(len(cmds)), logErr)
 }
 
 // entry returns the checked entry for the outcome, or nil when the level is
 // disabled — callers then skip formatting the command altogether.
-func (h *AccessHook) entry(begin time.Time, err error) (*zapcore.CheckedEntry, time.Duration) {
+func (h *AccessHook) entry(begin time.Time, err error, isNil bool) (*zapcore.CheckedEntry, time.Duration, error) {
 	elapsed := time.Since(begin)
 	level := zapcore.InfoLevel
-	var msg string
+	msg := "Redis"
+	var logErr error
+	var canceled, deadline bool
+	if err != nil && !isNil {
+		canceled = errors.Is(err, context.Canceled)
+		deadline = errors.Is(err, context.DeadlineExceeded)
+	}
 	switch {
-	case err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-		// Client disconnect / deadline: not a Redis fault.
-		msg = err.Error()
-	case err != nil && errors.Is(err, redis.Nil):
+	case isNil:
 		// Key miss is a normal outcome for GET-like cmds.
+	case canceled || deadline:
+		// Client disconnect / deadline: not a Redis fault.
+		if canceled {
+			msg = "Redis canceled"
+		} else {
+			msg = "Redis deadline exceeded"
+		}
+		logErr = err
 	case err != nil:
 		level = zapcore.ErrorLevel
-		msg = err.Error()
+		msg = "Redis execution failed"
+		logErr = err
 	case h.SlowThreshold > 0 && elapsed > h.SlowThreshold:
 		level = zapcore.WarnLevel
 		msg = "SLOW CMD >= " + h.SlowThreshold.String()
 	}
-	return h.Check(level, msg), elapsed
+	return h.Check(level, msg), elapsed, logErr
 }
 
 // write emits one access line with the field shape shared by all commands.
-func (h *AccessHook) write(ce *zapcore.CheckedEntry, ctx context.Context, elapsed time.Duration, cmd string, rows int64) {
-	ce.Write(
-		zap.Float64("elapsedms", float64(elapsed.Nanoseconds())/1e6),
+func (h *AccessHook) write(ce *zapcore.CheckedEntry, ctx context.Context, elapsed time.Duration, cmd string, rows int64, logErr error) {
+	fields := make([]zap.Field, 0, 6)
+	fields = append(fields, zap.Float64("elapsedms", float64(elapsed.Nanoseconds())/1e6))
+	if logErr != nil {
+		fields = append(fields, zap.Error(logErr))
+	}
+	fields = append(fields,
 		zap.String("cmd", cmd),
 		zap.Int64("rows", rows),
 		zap.String("caller", fileWithLineNum()),
 		logx.Context(ctx),
 	)
+	ce.Write(fields...)
 }
 
 func formatCmd(cmd redis.Cmder) string { return SafeCommandString(cmd) }
